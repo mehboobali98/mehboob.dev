@@ -1,0 +1,165 @@
+---
+title: Ninety thousand lookups to open one page
+description: >-
+  An automation page in AssetSonar took up to 122 seconds to open. My first fix was a
+  cache. The one that shipped reads the data once and passes it down.
+date: 2026-12-04
+tags: ['Ruby on Rails', 'Performance']
+card:
+  motif: bars
+  accent: ruby
+  before: { label: 'up to 122 s', value: 122 }
+  after: { label: 'about 1 s', value: 1 }
+---
+
+Large automations in AssetSonar were taking over a minute to open. Before the fix,
+20 of 2,999 sampled page loads took longer than 60 seconds. Since the release on
+5 November, loads that took up to 122 seconds in production take about one.
+
+An automation in AssetSonar is built from steps on a canvas: a trigger, conditions and
+actions. Opening one returns JSON for every step, including the actions, placeholders
+and conditions that step can use. In accounts with a lot
+of custom fields those lists get long, because every custom field brings its own
+actions, placeholders and conditions.
+
+<p data-ownership><strong>My role:</strong> I traced the slow requests, wrote the fix and its specs, and compared the production timings before and after the release.</p>
+
+<dl data-runtime-shift aria-label="Automation page loads in production before and after the fix">
+  <div>
+    <dt>Before</dt>
+    <dd>Up to 122 s</dd>
+  </div>
+  <div>
+    <dt>After</dt>
+    <dd>About 1 s</dd>
+  </div>
+</dl>
+
+## It wasn't the database
+
+Monitoring showed up to about 90,000 queries in a single request. That reads like a
+database problem until you look at the queries. Almost all of them were the same custom
+field lookup, answered from the Rails query cache. 97% of the request time was in Ruby.
+
+So the page wasn't waiting on the database. It was building the same lists over and
+over, and two loops were multiplying each other:
+
+- Each step built the action, placeholder and condition lists for every module and
+  trigger, then used one slice of them. That started when the step serializer was split
+  out.
+- Underneath, the workflow engine rebuilt the account's custom field definitions every
+  time anything read them. The whitelist that filters a step's allowed keys read them
+  once per key.
+
+One list build set off thousands of rebuilds, and every step on the canvas did its own.
+
+## The first fix was a cache
+
+My first version kept the built definitions in a per-request store on Rails'
+`CurrentAttributes`, keyed by tenant, cleared after every request, with a spec for
+tenant isolation. A second piece built each automation's lists once, for its own module
+only, and shared them across its steps.
+
+It passed review. One approval noted it followed a pattern the app already used for
+request-scoped values.
+
+Then another reviewer pushed back: this was a misuse of `CurrentAttributes`, and the fix belonged
+in the code that loaded the definitions so many times. I agreed. The cache made the
+repeated work cheap without removing it. Every loop still asked for the definitions
+again and again and got a stored answer, and the answers now lived in request-wide
+state that had to be keyed and cleared carefully to stay safe in a multi-tenant app.
+
+The second piece, the per-automation lists, stayed. The cache went.
+
+## Passing it down instead
+
+In the version that shipped, the definitions aren't cached anywhere shared.
+
+- A small object holds one module's events, actions, placeholders and conditions for
+  the current account. Each list is built on first read, frozen, and kept only on that
+  object.
+- The code that loops creates one and passes it down. Nothing stores it on a shared
+  object, so the definitions can't cross tenants or requests.
+- The engine's methods take it as an optional argument. Called without it, they read
+  live as before, so automation runs and background jobs didn't change.
+- The whitelist reads the definitions once per call instead of once per key.
+
+It's more plumbing than the cache was. The rework touched 26 files. But you can read any
+of those methods and see where its data comes from.
+
+While the PR was open, a change merged into the main branch added a new per-step lookup
+of the module's actions, which brought back one rebuild per step. That lookup reads from
+the per-automation lists now too.
+
+## A nil that kept coming back
+
+The automated review on the PR caught a second rebuild, in the first version of the fix.
+
+Scheduled and webhook automations have no conditions entry for their trigger, so the
+conditions lookup returned `nil`. The method memoized with `||=`, and `nil` is falsy, so
+every step that read the conditions built them again. In outline, the method was:
+
+```ruby
+# nil is falsy, so ||= builds again
+def conditions
+  @conditions ||= build_conditions
+end
+```
+
+and the fix keeps a `nil` result too:
+
+```ruby
+def conditions
+  return @conditions if defined?(@conditions)
+
+  @conditions = build_conditions
+end
+```
+
+Its spec reads a scheduled automation's conditions three times and expects one build.
+
+## Making the specs notice
+
+A speed fix is easy to undo by accident, because the output doesn't change. At one
+point no spec failed if the per-automation lists went back to building every module's
+lists, so I added one.
+
+Then I broke the fix on purpose, nine ways: the whitelist reading per key, an action or
+condition ignoring the definitions it was given, the definitions not being kept, each
+presenter reading live, the step lookup or the lists rebuilding per step. Each one fails
+a spec.
+
+## The numbers
+
+I ran 40 local automations through both branches: event-based, scheduled, webhook,
+multi-tier approval and legacy ones. The JSON was identical. I counted queries with
+Rails' SQL notifications. Across all 40, before and after:
+
+- total time: 171.8 s, now 13.3 s
+- SQL query events: 98,203, now 2,060
+- custom field rebuilds: 50,106, now 43
+
+The slowest local one, with 12 steps, went from 26.3 s to 0.37 s.
+
+In production, on the same automations before and after the release:
+
+- up to 122 s, now 0.8 s
+- 52 to 66 s, now 1.0 s
+- up to 33, 27 and 25 s, now 0.7 s or less
+
+In the first check after the release, all 12 detail page loads across 5 accounts came
+in under 2 seconds, with no errors.
+
+## What broke afterwards
+
+The step serializer now fails loudly when it isn't given the per-automation lists. That
+was on purpose, so a new caller can't drift back to the slow path without anyone
+noticing. After the merge it caught two specs elsewhere that still built the
+serializer without them, failing with a `KeyError` on the shared development branch.
+A one-line fix, on 9 November.
+
+The slow path itself came from a refactor. After the step serializer was split out,
+every step built its own lists, and the output looked exactly the same. The [sync job that took half a day](/blog/the-sync-job-that-took-half-a-day)
+had the same shape: repeated work that only showed up at scale.
+
+Now a spec fails if it comes back.
