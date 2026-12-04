@@ -100,7 +100,7 @@ conditions lookup returned `nil`. The method memoized with `||=`, and `nil` is f
 every step that read the conditions built them again. In outline, the method was:
 
 ```ruby
-# ||= builds again whenever the stored value is nil
+# nil is falsy, so ||= builds again
 def conditions
   @conditions ||= build_conditions
 end
@@ -133,13 +133,11 @@ a spec.
 
 I ran 40 local automations through both branches: event-based, scheduled, webhook,
 multi-tier approval and legacy ones. The JSON was identical. I counted queries with
-Rails' SQL notifications.
+Rails' SQL notifications. Across all 40, before and after:
 
-|                       | Before  | After  |
-| --------------------- | ------- | ------ |
-| Total time            | 171.8 s | 13.3 s |
-| SQL query events      | 98,203  | 2,060  |
-| Custom field rebuilds | 50,106  | 43     |
+- total time: 171.8 s, now 13.3 s
+- SQL query events: 98,203, now 2,060
+- custom field rebuilds: 50,106, now 43
 
 The slowest local one, with 12 steps, went from 26.3 s to 0.37 s.
 
