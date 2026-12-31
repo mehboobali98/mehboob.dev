@@ -12,10 +12,8 @@ const years = [
   { year: '2023', total: 32 },
   { year: '2024', total: 38 },
   { year: '2025', total: 55 },
-  // Counted on 6 Nov 2026, so this year is ten months, not twelve. Drawn hollow and
-  // labelled, because a solid bar next to five full years would read as a decline that
-  // didn't happen.
-  { year: '2026', total: 39, partial: true },
+  // Counted on 31 Dec 2026.
+  { year: '2026', total: 49 },
 ];
 
 const max = 55;
@@ -31,8 +29,8 @@ const plotH = 150;
   <svg width="100%" height={height} class="block max-w-[34rem] overflow-visible" role="img" aria-labelledby="dc-title dc-desc">
     <title id="dc-title">Features deployed per year, 2021 to 2026</title>
     <desc id="dc-desc">
-      11 in 2021, 11 in 2022, 32 in 2023, 38 in 2024, 55 in 2025, and 39 in the first ten
-      months of 2026. 186 in total.
+      11 in 2021, 11 in 2022, 32 in 2023, 38 in 2024, 55 in 2025, and 49 in 2026.
+      196 in total.
     </desc>
 
     {years.map((d, i) => {
@@ -47,10 +45,7 @@ const plotH = 150;
             width={`${bar}%`}
             height={h}
             rx="4"
-            fill={d.partial ? 'transparent' : 'var(--color-signal)'}
-            stroke={d.partial ? 'var(--color-signal)' : 'none'}
-            stroke-width={d.partial ? 1.5 : 0}
-            stroke-dasharray={d.partial ? '4 3' : undefined}
+            fill="var(--color-signal)"
           />
           <text
             x={mid}
@@ -68,16 +63,6 @@ const plotH = 150;
             font-size="13"
             fill="var(--color-quiet)"
           >{d.year}</text>
-          {d.partial && (
-            <text
-              x={mid}
-              y={baseline + 37}
-              text-anchor="middle"
-              font-family="var(--font-mono)"
-              font-size="12"
-              fill="var(--color-quiet)"
-            >to Nov</text>
-          )}
         </>
       );
     })}
