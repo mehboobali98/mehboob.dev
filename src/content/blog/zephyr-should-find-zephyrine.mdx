@@ -1,0 +1,137 @@
+---
+title: Zephyr should find Zephyrine
+description: >-
+  Searching Stafflow for part of a name found nothing with the old search library, and
+  could quietly stop working with the new one. Neither would have raised an error.
+date: 2027-01-01
+tags: ['Ruby on Rails', 'Elasticsearch', 'Testing']
+card:
+  motif: log
+  accent: ruby
+  lines:
+    - { text: 'search "Zephyrine"' }
+    - { text: '200, 1 result', tone: quiet }
+    - { text: '' }
+    - { text: 'search "Zephyr"' }
+    - { text: '200, 0 results', tone: accent }
+---
+
+In September I moved Stafflow's search from searchkick to `elasticsearch-model`. Then I
+took the partial-word setting back out of the new index and ran the specs, to see what
+would notice. One example failed. It searches for `Zephyr` and expects an employee
+called Zephyrine.
+
+That example is the only thing that would have told me. With the setting missing, whole
+names still match and every request answers 200, with nothing in the log.
+
+Stafflow is a multi-tenant HR system in Rails. It started as a team project in 2021, and
+I restored it and maintain it now. One search box in the navbar covers employees,
+departments and designations. It isn't deployed yet, so no users were affected by any of
+this.
+
+## The index that builds itself
+
+The new gem keeps the index up to date with model callbacks. Save a department and it
+writes a document to Elasticsearch. Before that, you're supposed to create the index
+yourself, because that's the step that carries your settings. Mine include an analyzer
+that stores the opening letters of each word, so "Eng" finds "Engineering":
+
+```ruby
+word_start: {
+  type: 'custom',
+  tokenizer: 'standard',
+  filter: %w[lowercase word_start_edges]
+},
+```
+
+If you skip that step, Elasticsearch creates the missing index the first time something
+is written to it, and works out the fields from the document. A name becomes ordinary
+text, split into whole words. `zephyrine` is in there. `zephyr` isn't.
+
+The gem's README has a note about this. It's easy to read the note and still get caught,
+because seeding a database saves records, and the first save is enough to create the
+wrong index.
+
+So the seeds now finish by rebuilding all three indexes, after the records instead of
+before them, and a rake task does the same for a deploy. The rebuild calls
+`create_index!(force: true)`, which drops whatever the callbacks left behind. Then it
+imports one company at a time. The three models are scoped to the current tenant, and
+with no tenant set they return nothing, so a plain import would fill the new index with
+zero records.
+
+## searchkick checks for this
+
+The queries searchkick built for Stafflow named searchkick's own analyzers. When
+Elasticsearch rejects a query because one of those is missing, searchkick raises
+`Bad mapping - run reindex`.
+
+My query only names the fields. Elasticsearch uses whichever analyzer each field has,
+and a field it set up by itself has the default one. That's a valid search, so it runs.
+
+My notes from September say searchkick avoided this by creating its own indexes. Reading
+its source for this post, I think this check is the better answer.
+
+## It didn't work before, either
+
+Reading that source turned up something I'd missed. The old models asked for partial
+matching, with `word_start: [:first_name]` on employees and `word_start: [:name]` on the
+other two. The search itself didn't:
+
+```ruby
+Searchkick.search(query,
+                  models: [User, Department, Designation],
+                  where: { company_id: Company.current_company_id })
+```
+
+On a model, `word_start` only adds an extra field to the index. The query has to ask for
+that field too, for example with `match: :word_start`. Otherwise searchkick matches
+whole words. Its README uses `back` not finding `backpack` as the example.
+
+I had searchkick 5.5.2 print the query this call builds. It searches `*.analyzed`, the
+whole-word fields, and doesn't mention `word_start` anywhere. The models had been asking
+for partial matching since 2021.
+
+My own specs couldn't have shown it. I'd added them in August, and they only ever
+searched for Zephyrine, Marguerite and Ornithology.
+
+## Salaries in the search index
+
+While I was replacing the gem I read a stored document back out of Elasticsearch. An
+employee had fifteen fields in there, including base salary, date of birth and gender.
+
+The search matches on first name, filters by company, then loads the record from MySQL
+by its id. Nothing read the other fields. They were there because searchkick indexes
+every column it can serialize unless the model says otherwise, and ours didn't. The new
+gem's default is just as generous, so the models now name the two fields they need:
+
+```ruby
+define_method(:as_indexed_json) do |_options = nil|
+  { attribute => public_send(attribute), 'company_id' => company_id }
+end
+```
+
+The spec for this asks Elasticsearch for the stored document and checks its keys.
+
+## The test, and what it misses
+
+```ruby
+it 'matches a partial word, which only the mapped analyzer allows' do
+  found = as_tenant(acme) { described_class.call('Zephyr').to_a }
+
+  expect(found).to contain_exactly(acme_person)
+end
+```
+
+This fails if the analyzer goes missing from the code. It creates its own index first,
+though, so it can't tell me that a deploy skipped the rebuild. For that I'd want a check
+against the live index, and there isn't one yet.
+
+The other open problem is saving. My first plan was to make search optional, so a demo
+could run without Elasticsearch and only lose the search box. Then I tried it with the
+cluster unreachable, and `Department.create!` raised `Faraday::ConnectionFailed`. The
+callbacks run after the record is committed, so the row is already in MySQL when the
+error comes back. Changing the gem didn't change that. Its docs suggest moving the
+update to a background job, and I haven't done it.
+
+The search change is [one commit](https://github.com/mehboobali98/stafflow/commit/a4844c2c)
+in [Stafflow](https://github.com/mehboobali98/stafflow).
