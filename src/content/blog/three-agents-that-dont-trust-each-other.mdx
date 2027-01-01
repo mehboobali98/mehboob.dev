@@ -9,7 +9,7 @@ card:
   motif: agents
   agents:
     - { name: auditor, note: "can't give hours" }
-    - { name: estimator, note: prices it against the code }
+    - { name: estimator, note: estimates against the code }
     - { name: validator, note: never sees the derivation }
 ---
 
@@ -27,7 +27,7 @@ never produces hours. The instruction is explicit about why:
 > If you catch yourself sizing the work, stop. That is someone else's job, and an
 > auditor primed to estimate stops being an auditor.
 
-The `effort-estimator` prices the work against the actual codebase. The
+The `effort-estimator` estimates the work against the actual codebase. The
 `estimate-validator` reviews the finished estimate. None of the three can write or
 edit a file. That's enforced in the agent definition rather than requested in the
 prompt:
